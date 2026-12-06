@@ -1,0 +1,58 @@
+{
+  "block_id": "bootstrap-networking-simplevpc",
+  "name": "Simple VPC",
+  "version": "1.0.0",
+  "category": "bootstrap",
+  "description": "A low-cost three-tier VPC across two Availability Zones (public, private app, private db) with one NAT instance.",
+  "author": "TealsLabs",
+  "license": "proprietary",
+  "dependencies": [],
+  "required_properties": [
+    {
+      "name": "stack_name_prefix",
+      "type": "string",
+      "description": "Prefix for CloudFormation stack names"
+    }
+  ],
+  "optional_properties": [
+    {
+      "name": "vpc_cidr",
+      "type": "string",
+      "default": "10.0.0.0/16",
+      "description": "VPC CIDR block"
+    },
+    {
+      "name": "nat_instance_type",
+      "type": "string",
+      "default": "t4g.nano",
+      "description": "EC2 instance type for the NAT instance (ARM/Graviton)"
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "description": "AWS region override for stack creation"
+    },
+    {
+      "name": "nat_key_pair",
+      "type": "string",
+      "description": "EC2 key pair name for SSH access to NAT instance"
+    }
+  ],
+  "actions": [
+    "create",
+    "update",
+    "delete"
+  ],
+  "execution": {
+    "type": "python_controller",
+    "controller_class": "VpcNatInstanceBlockController",
+    "controller_path": "controller.py"
+  },
+  "tags": [
+    "bootstrap",
+    "infrastructure",
+    "vpc",
+    "networking",
+    "dev"
+  ]
+}

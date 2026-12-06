@@ -1,0 +1,519 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: >
+  Low-cost three-tier VPC across 2 AZs with a single NAT instance.
+  Uses a t4g.nano EC2 instance for NAT instead of a NAT Gateway (~90% cheaper).
+  Designed for dev environments where cost is the primary concern.
+
+Parameters:
+  BuildEnv:
+    Type: String
+    Description: Build environment name
+    Default: dev
+
+  VpcCidr:
+    Type: String
+    Description: VPC CIDR block
+    Default: '10.0.0.0/16'
+
+  NatInstanceType:
+    Type: String
+    Description: EC2 instance type for NAT instance (ARM/Graviton)
+    Default: t4g.nano
+
+  NatKeyPair:
+    Type: String
+    Description: EC2 key pair for SSH access to NAT instance (leave empty to disable)
+    Default: ''
+
+  NatAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: Amazon Linux 2023 ARM64 AMI
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+
+Conditions:
+  HasKeyPair: !Not [!Equals [!Ref NatKeyPair, '']]
+
+Resources:
+
+  # ---------------------------------------------------------------------------
+  # VPC
+  # ---------------------------------------------------------------------------
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-vpc'
+        - Key: ManagedBy
+          Value: TealsNexus
+        - Key: Environment
+          Value: !Ref BuildEnv
+
+  # ---------------------------------------------------------------------------
+  # Internet Gateway
+  # ---------------------------------------------------------------------------
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-igw'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref VPC
+
+  # ---------------------------------------------------------------------------
+  # Public Subnets (2 AZs)
+  # ---------------------------------------------------------------------------
+  PublicSubnetAZ1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.1.0/24'
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-public-az1'
+        - Key: Tier
+          Value: public
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PublicSubnetAZ2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.2.0/24'
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-public-az2'
+        - Key: Tier
+          Value: public
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  # ---------------------------------------------------------------------------
+  # Private App Subnets (2 AZs)
+  # ---------------------------------------------------------------------------
+  PrivateAppSubnetAZ1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.11.0/24'
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-app-az1'
+        - Key: Tier
+          Value: private-app
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateAppSubnetAZ2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.12.0/24'
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-app-az2'
+        - Key: Tier
+          Value: private-app
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  # ---------------------------------------------------------------------------
+  # Private DB Subnets (2 AZs)
+  # ---------------------------------------------------------------------------
+  PrivateDbSubnetAZ1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.21.0/24'
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-db-az1'
+        - Key: Tier
+          Value: private-db
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateDbSubnetAZ2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.0.22.0/24'
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-db-az2'
+        - Key: Tier
+          Value: private-db
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  # ---------------------------------------------------------------------------
+  # Public Route Table (shared across both AZs)
+  # ---------------------------------------------------------------------------
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-public-rt'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: '0.0.0.0/0'
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetAZ1RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetAZ1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetAZ2RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetAZ2
+      RouteTableId: !Ref PublicRouteTable
+
+  # ---------------------------------------------------------------------------
+  # NAT Instance
+  # ---------------------------------------------------------------------------
+  NatInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub '${BuildEnv} NAT instance - allows traffic from private subnets'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: -1
+          CidrIp: !Ref VpcCidr
+          Description: All traffic from VPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: '0.0.0.0/0'
+          Description: All outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-nat-sg'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  NatInstanceEip:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-nat-eip'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  NatInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref NatInstanceType
+      ImageId: !Ref NatAmiId
+      SubnetId: !Ref PublicSubnetAZ1
+      SecurityGroupIds:
+        - !Ref NatInstanceSecurityGroup
+      SourceDestCheck: false
+      KeyName: !If [HasKeyPair, !Ref NatKeyPair, !Ref 'AWS::NoValue']
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+
+          echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/nat.conf
+          sysctl -p /etc/sysctl.d/nat.conf
+
+          yum install iptables-services -y
+          systemctl enable iptables
+          systemctl start iptables
+
+          # Flush default FORWARD rules (AL2023 ships a REJECT rule that blocks forwarding)
+          iptables -F FORWARD
+
+          DEV=$(ip route show default | awk '{print $5}' | head -1)
+          iptables -t nat -A POSTROUTING -o "$DEV" -s ${VpcCidr} -j MASQUERADE
+          iptables -A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
+          iptables -A FORWARD -j ACCEPT
+          service iptables save
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-nat-instance'
+        - Key: ManagedBy
+          Value: TealsNexus
+        - Key: Environment
+          Value: !Ref BuildEnv
+
+  NatInstanceEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt NatInstanceEip.AllocationId
+      InstanceId: !Ref NatInstance
+
+  # ---------------------------------------------------------------------------
+  # Private App Route Tables (all route through single NAT instance)
+  # ---------------------------------------------------------------------------
+  PrivateAppRouteTableAZ1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-app-rt-az1'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateAppRouteAZ1:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateAppRouteTableAZ1
+      DestinationCidrBlock: '0.0.0.0/0'
+      InstanceId: !Ref NatInstance
+
+  PrivateAppSubnetAZ1RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateAppSubnetAZ1
+      RouteTableId: !Ref PrivateAppRouteTableAZ1
+
+  PrivateAppRouteTableAZ2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-app-rt-az2'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateAppRouteAZ2:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateAppRouteTableAZ2
+      DestinationCidrBlock: '0.0.0.0/0'
+      InstanceId: !Ref NatInstance
+
+  PrivateAppSubnetAZ2RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateAppSubnetAZ2
+      RouteTableId: !Ref PrivateAppRouteTableAZ2
+
+  # ---------------------------------------------------------------------------
+  # Private DB Route Tables (all route through single NAT instance)
+  # ---------------------------------------------------------------------------
+  PrivateDbRouteTableAZ1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-db-rt-az1'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateDbRouteAZ1:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateDbRouteTableAZ1
+      DestinationCidrBlock: '0.0.0.0/0'
+      InstanceId: !Ref NatInstance
+
+  PrivateDbSubnetAZ1RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateDbSubnetAZ1
+      RouteTableId: !Ref PrivateDbRouteTableAZ1
+
+  PrivateDbRouteTableAZ2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-private-db-rt-az2'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  PrivateDbRouteAZ2:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateDbRouteTableAZ2
+      DestinationCidrBlock: '0.0.0.0/0'
+      InstanceId: !Ref NatInstance
+
+  PrivateDbSubnetAZ2RouteTableAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateDbSubnetAZ2
+      RouteTableId: !Ref PrivateDbRouteTableAZ2
+
+  # ---------------------------------------------------------------------------
+  # Security Groups
+  # ---------------------------------------------------------------------------
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub '${BuildEnv} application tier - allows all outbound'
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: '0.0.0.0/0'
+          Description: All outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-app-sg'
+        - Key: Tier
+          Value: private-app
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub '${BuildEnv} database tier - allows inbound from app tier'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+          Description: MySQL from app tier
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+          Description: PostgreSQL from app tier
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-db-sg'
+        - Key: Tier
+          Value: private-db
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  # ---------------------------------------------------------------------------
+  # DB Subnet Group
+  # ---------------------------------------------------------------------------
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Sub '${BuildEnv}-db-subnet-group'
+      DBSubnetGroupDescription: !Sub '${BuildEnv} database subnet group spanning 2 AZs'
+      SubnetIds:
+        - !Ref PrivateDbSubnetAZ1
+        - !Ref PrivateDbSubnetAZ2
+      Tags:
+        - Key: Name
+          Value: !Sub '${BuildEnv}-db-subnet-group'
+        - Key: ManagedBy
+          Value: TealsNexus
+
+  # ---------------------------------------------------------------------------
+  # SSM Parameters (aligned with vpc_nat_gw convention)
+  # ---------------------------------------------------------------------------
+  VpcIdParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/vpc/${BuildEnv}/vpcid'
+      Type: String
+      Value: !Ref VPC
+      Description: VPC ID
+
+  VpcCidrParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/vpc/${BuildEnv}/cidr'
+      Type: String
+      Value: !Ref VpcCidr
+      Description: VPC CIDR block
+
+  PublicSubnetIdsParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/vpc/${BuildEnv}/subnetids/public'
+      Type: StringList
+      Value: !Sub '${PublicSubnetAZ1},${PublicSubnetAZ2}'
+      Description: Public subnet IDs (comma-separated)
+
+  PrivateAppSubnetIdsParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/vpc/${BuildEnv}/subnetids/app'
+      Type: StringList
+      Value: !Sub '${PrivateAppSubnetAZ1},${PrivateAppSubnetAZ2}'
+      Description: Private app subnet IDs (comma-separated)
+
+  PrivateDbSubnetIdsParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/vpc/${BuildEnv}/subnetids/db'
+      Type: StringList
+      Value: !Sub '${PrivateDbSubnetAZ1},${PrivateDbSubnetAZ2}'
+      Description: Private DB subnet IDs (comma-separated)
+
+Outputs:
+  VpcId:
+    Description: VPC ID
+    Value: !Ref VPC
+
+  VpcCidr:
+    Description: VPC CIDR block
+    Value: !Ref VpcCidr
+
+  PublicSubnetIds:
+    Description: Public subnet IDs (comma-separated)
+    Value: !Sub '${PublicSubnetAZ1},${PublicSubnetAZ2}'
+
+  PrivateAppSubnetIds:
+    Description: Private app subnet IDs (comma-separated)
+    Value: !Sub '${PrivateAppSubnetAZ1},${PrivateAppSubnetAZ2}'
+
+  PrivateDbSubnetIds:
+    Description: Private DB subnet IDs (comma-separated)
+    Value: !Sub '${PrivateDbSubnetAZ1},${PrivateDbSubnetAZ2}'
+
+  NatInstanceId:
+    Description: NAT instance ID
+    Value: !Ref NatInstance
+
+  NatInstancePublicIp:
+    Description: NAT instance Elastic IP
+    Value: !Ref NatInstanceEip
+
+  AppSecurityGroupId:
+    Description: Application tier security group ID
+    Value: !Ref AppSecurityGroup
+
+  DbSecurityGroupId:
+    Description: Database tier security group ID
+    Value: !Ref DbSecurityGroup
+
+  DbSubnetGroupName:
+    Description: RDS DB subnet group name
+    Value: !Ref DbSubnetGroup

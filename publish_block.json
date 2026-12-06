@@ -1,0 +1,24 @@
+{
+  "schema": "kumbalava.publish/1",
+  "block_id": "bootstrap-networking-simplevpc",
+  "repository": {
+    "visibility": "public"
+  },
+  "listing": {
+    "name": "Simple VPC",
+    "summary": "A low-cost three-tier VPC across two Availability Zones (public, private app, private db) with one NAT instance.",
+    "category": "bootstrap",
+    "sub_type": "networking",
+    "tags": [
+      "vpc",
+      "networking",
+      "nat"
+    ],
+    "support": {
+      "email": "support@teals.club"
+    }
+  },
+  "pricing": {
+    "model": "free"
+  }
+}
